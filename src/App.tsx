@@ -2,6 +2,8 @@ import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Sidebar } from "./components/Sidebar";
 import { CameraPlayer } from "./components/CameraPlayer";
+import { SubnetScanPanel } from "./components/SubnetScanPanel";
+import { NvrImportWizard } from "./components/NvrImportWizard";
 import { Monitor, HelpCircle, Server } from "lucide-react";
 
 interface DiscoveredDevice {
@@ -81,6 +83,10 @@ function App() {
   const [manualRtspUrl, setManualRtspUrl] = useState("");
   const [manualName, setManualName] = useState("");
 
+  // Modal control states
+  const [showNvrModal, setShowNvrModal] = useState(false);
+  const [showScanModal, setShowScanModal] = useState(false);
+
   const handlePlayManual = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualRtspUrl) return;
@@ -98,6 +104,24 @@ function App() {
       setActiveCameraName(cleanName);
     } catch (e) {
       console.error("Failed to map manual RTSP stream:", e);
+    }
+  };
+
+  const handleImportedFeeds = async (feeds: { name: string; url: string }[]) => {
+    if (feeds.length > 0) {
+      // Connect to first imported channel automatically
+      try {
+        const first = feeds[0];
+        const streamId = `import_${Date.now()}`;
+        const whepUrl: string = await invoke("map_camera_stream", {
+          streamId,
+          rtspUrl: first.url,
+        });
+        setActiveStreamUrl(whepUrl);
+        setActiveCameraName(first.name);
+      } catch (e) {
+        console.error("Failed to map imported channel:", e);
+      }
     }
   };
 
@@ -121,9 +145,23 @@ function App() {
             <Monitor className="w-5 h-5 text-[#5b87f5]" />
             <h1 className="text-sm font-bold tracking-tight">CCTV Live Viewer Dashboard</h1>
           </div>
-          <div className="flex items-center gap-1.5 bg-[#2b2e36] px-3 py-1.5 rounded text-xs text-[#9ba0ac]">
-            <Server className="w-3.5 h-3.5" />
-            <span>Relay Port: 8554</span>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setShowScanModal(true)}
+              className="bg-[#2b2e36] hover:bg-[#5b87f5] text-xs font-semibold px-3 py-1.5 rounded transition-colors"
+            >
+              Scan Subnets
+            </button>
+            <button
+              onClick={() => setShowNvrModal(true)}
+              className="bg-[#2b2e36] hover:bg-[#5b87f5] text-xs font-semibold px-3 py-1.5 rounded transition-colors"
+            >
+              Import NVR
+            </button>
+            <div className="flex items-center gap-1.5 bg-[#2b2e36] px-3 py-1.5 rounded text-xs text-[#9ba0ac]">
+              <Server className="w-3.5 h-3.5" />
+              <span>Relay Port: 8554</span>
+            </div>
           </div>
         </header>
 
@@ -204,6 +242,21 @@ function App() {
           </div>
         </main>
       </div>
+
+      {/* Render Scan and Import Modals conditionally */}
+      {showScanModal && (
+        <SubnetScanPanel
+          onClose={() => setShowScanModal(false)}
+          onImportCameras={handleImportedFeeds}
+        />
+      )}
+
+      {showNvrModal && (
+        <NvrImportWizard
+          onClose={() => setShowNvrModal(false)}
+          onImportComplete={handleImportedFeeds}
+        />
+      )}
     </div>
   );
 }

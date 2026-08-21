@@ -2,6 +2,8 @@ mod mediamtx;
 mod db;
 mod discovery;
 mod stream_map;
+mod scanner;
+mod nvr;
 
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -16,6 +18,27 @@ async fn discover_cameras() -> Result<Vec<discovery::DiscoveredDevice>, String> 
 #[tauri::command]
 async fn map_camera_stream(stream_id: String, rtsp_url: String) -> Result<String, String> {
     stream_map::map_stream(&stream_id, &rtsp_url).await
+}
+
+#[tauri::command]
+async fn scan_subnet(
+    cidr: String,
+    ports: Vec<u16>,
+    concurrency: usize,
+    timeout_ms: u64,
+) -> Result<Vec<scanner::ScanResult>, String> {
+    scanner::scan_cidr(&cidr, ports, concurrency, timeout_ms).await
+}
+
+#[tauri::command]
+async fn import_nvr_channels(
+    ip: String,
+    brand: String,
+    port: u16,
+    user: String,
+    pass: String,
+) -> Result<Vec<nvr::NvrChannel>, String> {
+    nvr::connect_and_import_channels(&ip, &brand, port, &user, &pass).await
 }
 
 #[tauri::command]
@@ -68,7 +91,14 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![discover_cameras, map_camera_stream, add_branch, get_branches])
+        .invoke_handler(tauri::generate_handler![
+            discover_cameras,
+            map_camera_stream,
+            scan_subnet,
+            import_nvr_channels,
+            add_branch,
+            get_branches
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
