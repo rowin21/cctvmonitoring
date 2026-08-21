@@ -1,0 +1,128 @@
+# Implementation Plan - GreenMart CCTV Live Viewer
+
+This document outlines the detailed architectural design and multi-phase implementation roadmap for the GreenMart CCTV Live Viewer cross-platform desktop application. The application is designed to discover IP cameras (directly or via NVRs) across local and remote VPN subnets and stream live video without local recording or storage.
+
+---
+
+## Technical Stack Summary
+
+*   **App Framework:** Tauri 2.0 (Rust backend + Webview frontend). Tauri provides a secure, lightweight desktop wrapper with native OS integration.
+*   **Frontend:** React + TypeScript + Zustand (State Management) + Tailwind CSS (Styling). This setup ensures a highly responsive interface with clean state synchronization.
+*   **Stream Relay:** MediaMTX (bundled as a local subprocess). Relays incoming RTSP camera streams to WebRTC locally.
+*   **Video Playback:** WebRTC using the native HTML5 `<video>` element. Employs a local connection configuration to achieve sub-second latency. No HLS fallback will be implemented to enforce the zero-disk-storage requirement and prevent high-latency playback.
+*   **Network Scanning:** Custom async TCP scanner using `tokio::net` for safe and fast discovery over remote VPN subnets.
+*   **Discovery Protocol:** ONVIF WS-Discovery (UDP Multicast) for local networks and ONVIF SOAP requests for unicast configurations.
+*   **NVR Integration:** Trait-based pluggable NVR adapters (supporting ONVIF Profile S/G, Hikvision ISAPI, Dahua HTTP, and Uniview APIs).
+*   **Local Storage:** SQLite (via `rusqlite`) for storing branch structures, camera configs, and scan ranges.
+*   **Credential Storage:** `keyring-rs` (OS Keychain APIs) with a localized AES-256-GCM envelope encryption fallback.
+*   **Authentication:** Argon2id PIN-based app lockout to prevent unauthorized local access on shared workstations.
+*   **Packaging:** Tauri bundler configuration for Windows (NSIS `.exe`), macOS (signed `.dmg`), and Linux (`.deb` / `AppImage`).
+
+---
+
+## Critical Execution Notes & User Review
+
+### 1. MediaMTX Subprocess Management & Zero-Storage Enforcer
+MediaMTX is bundled directly as a sidecar binary within the Tauri application bundle. When the application launches, the Rust backend starts MediaMTX using a dynamic configuration file generated in a secure temporary directory. 
+
+To satisfy the **no-recording** constraint, this configuration file explicitly disables all recording hooks:
+*   `webrtc: yes`
+*   `rtsp: yes`
+*   `record: no` (completely disabled at core server level)
+*   WebRTC stream server binds strictly to the loopback interface (`127.0.0.1`) to ensure stream data never leaves the host machine except when communicating directly with local cameras.
+
+### 2. Subprocess Lifecycle Watchdog
+To prevent orphaned MediaMTX processes from remaining active after an ungraceful application exit or crash:
+*   The Rust backend will spawn the MediaMTX process using `tokio::process::Command` linked to a job object (on Windows) or using process groups / `PR_SET_PDEATHSIG` (on Linux/macOS) to ensure it terminates when the parent Tauri process exits.
+*   Additionally, a lightweight background watchdog thread will periodically poll the parent process status; if the parent process terminates or goes unresponsive, the watchdog will immediately terminate the MediaMTX child process.
+
+### 3. Encryption Keys & Keyring Fallback (PIN Recovery)
+The application attempts to store NVR and camera passwords in the OS Credential Store via `keyring-rs`. In environments where a system keyring daemon is not present or configured (e.g., some headless Linux systems or restricted user profiles):
+*   An AES-256-GCM envelope encryption key is derived directly from the user's login PIN using Argon2id.
+*   **Recovery Policy:** If a user/technician forgets their PIN, recovery will require resetting the application database (wiping all saved camera and NVR configurations). No master bypass key is implemented to maintain local device security. Technicians will be prompted with a warning during credential creation explaining that losing the PIN means credentials must be re-entered.
+
+---
+
+## Phase-Wise Implementation Roadmap
+
+### Phase 1 — Project Scaffolding & MediaMTX Integration Spike
+*   **Tauri Scaffolding:** Initialize the Tauri workspace with React/TS frontend configurations. Set up the Sidecar configurations for the target platform's MediaMTX binary.
+*   **Subprocess Orchestration & Watchdog:** Implement Rust backend management code using `tokio::process` to start, check the health of, and terminate MediaMTX. Build the process watchdog (using job objects/process termination links) to guarantee child shutdown if the app crashes.
+*   **Spike Verification:** Set up a temporary configuration pointing to a hardcoded test RTSP stream, and verify that WebRTC playback renders successfully in the frontend `<video>` player under 1 second of latency.
+
+### Phase 2 — Local Subnet Discovery (ONVIF WS-Discovery)
+*   **Multicast Discovery Engine:** Implement a UDP multicast socket listener using Rust targeting the WS-Discovery broadcast group `239.255.255.250:3702`.
+*   **SOAP XML Parsing:** Construct ONVIF SOAP probes and parse the returned XML packets to retrieve service endpoints.
+*   **Metadata Extraction:** Issue `GetDeviceInformation` requests to resolve manufacturer, model, and hardware details.
+*   **UI List View:** Create an auto-populated Discovery List showing local cameras with an "Add" option.
+
+### Phase 3 — Single Camera Live Playback (End-to-End Pipeline)
+*   **Dynamic Stream Mapping:** Implement an IPC endpoint that takes a camera target, queries the ONVIF stream URI using SOAP `GetStreamUri`, and sends a POST request to the MediaMTX HTTP API to dynamically create a live path mapping.
+*   **Connection Resilience:** Implement frontend state monitoring of WebRTC playback. If a camera disconnects, display a visual offline indicator and attempt reconnection with an exponential backoff strategy.
+
+### Phase 4 — Remote Branch Scanning Over VPN
+*   **Subnet TCP Connect-Sweep:** Build a tokio-based port sweeper that tests connectivity to RTSP/HTTP ports (`554`, `80`, `88`, `8000`, `8080`, and custom lists) within CIDR subnets (e.g. `192.168.10.0/24`).
+*   **Scan Control Settings:** Expose configurable scan concurrency limits (e.g., maximum concurrent connections) and per-host timeouts in the UI to prevent overwhelming branch VPN links.
+*   **Input Validation:** Implement network address validation to restrict scanning to private network space ranges, preventing accidental scanning of WAN or cloud metadata endpoints.
+*   **Target Persistence:** Implement SQLite schemas to store scan profiles (IP ranges, ports, last run times, concurrency/timeout overrides) categorized by branch locations.
+
+### Phase 5 — NVR Bulk Import & Pluggable Adapters
+*   **Trait Architecture:** Define a standard Rust trait pattern (`NvrAdapter`) with an async method `enumerate_channels` returning channel index, name, and RTSP stream details.
+*   **Adapter Implementations:** Implement target brand connectors:
+    *   *ONVIF Profile S/G:* Query channels via SOAP capability nodes.
+    *   *Hikvision ISAPI:* Enumerate channels using the HTTP REST endpoints.
+    *   *Dahua HTTP API:* Query camera channel parameters.
+    *   *Uniview API:* Fetch streams through Uniview's HTTP SDK commands.
+*   **Batch Ingest UI:** Design a wizard UI taking NVR credentials and adding all active camera channels to the selected branch database.
+
+### Phase 6 — Manual Camera Configuration Fallback
+*   **Direct RTSP Input:** Build forms for manual connection details (name, RTSP URL, and individual username/password credentials).
+*   **Handshake Verification:** Implement a connection check that conducts a simple TCP connection test or RTSP DESCRIBE query on the backend, confirming validation before writing to the SQLite database.
+
+### Phase 7 — Branch Organization
+*   **Hierarchical Sidebar Tree:** Design a React-based navigation component rendering branches, nested NVR containers, and child cameras.
+*   **Management Utilities:** Add UI hooks to rename branches, drag-and-drop cameras between branches, and filter the sidebar tree through a live-updating search input.
+
+### Phase 8 — Multi-Camera Grid View, Tours & Custom Layouts
+*   **Flexible Layout Engine:** Construct grid grids supporting standard layouts (1x1 up to 4x4), asymmetrical layout configurations (large focal view with surrounding sub-views), and user-customizable resizable layouts with drag-and-drop cell assignment. Saved layouts are persisted per branch.
+*   **Resolution Switching Logic:** Active grid cells fetch low-resolution sub-streams. Clicking or full-screening a cell updates the active player to request the high-resolution main-stream.
+*   **Audio Handling:** Audio is muted by default across all grid cells. Clicking a cell unmutes its audio while muting all other active streams, ensuring only one active audio stream plays at any time.
+*   **Camera Tours:** Implement an automatic rotation feature that cycles a configured list of cameras through the visible grid cells on a user-defined interval.
+*   **Performance Safeguards:** Implement intersection observers or UI visibility handlers to completely shut down WebRTC stream channels when cells scroll out of view. Warn the user if more than 16 streams are active to prevent system resources exhaustion.
+
+### Phase 9 — Authentication & Keychain Security
+*   **PIN Screen Shield:** Gate the app application view behind a secure, full-screen PIN entry gate upon startup. Prevent configuration data or camera settings queries until authorized.
+*   **Keyring Integration:** Encrypt camera passwords with AES-256-GCM. Save keys inside the system credential store using `keyring-rs`.
+*   **Lockout Logic:** Implement failed attempt counters. Lock the app UI for 15 minutes after 5 consecutive incorrect inputs.
+
+### Phase 10 — Packaging & Multi-Platform Builds
+*   **Windows Builds:** Set up the Tauri NSIS compiler configs to produce an installer `.exe`.
+*   **macOS Builds:** Configure Xcode CLI tooling to handle app signing, provisioning, and packaging as a notarized `.dmg`.
+*   **Linux Builds:** Set up Tauri configurations to build `.deb` and `.AppImage` packages.
+
+### Phase 11 — Security Review & Penetration Testing
+*   **Localhost Loopback Audit:** Verify that MediaMTX remains inaccessible over public network connections and is bound strictly to `127.0.0.1`.
+*   **Tauri IPC Lockdown:** Configure Tauri's command permit configuration (`capabilities`) to employ a strict default-deny model. Only explicitly register the specific command signatures required by the frontend layout (e.g., scan targets, stream mapping requests).
+*   **Static Analysis & Dependency Audit:** Run automated tests including `cargo audit` and `npm audit` to detect outdated packages.
+*   **Verification Checklist:** Confirm that no system disk logs write stream credentials or video frame files to local folders.
+
+---
+
+## Verification Plan
+
+### Automated Verification
+*   **Rust Backend Checks:** Run standard testing scripts:
+    ```powershell
+    cargo test --manifest-path src-tauri/Cargo.toml
+    cargo clippy --manifest-path src-tauri/Cargo.toml
+    ```
+*   **Frontend Check Suite:** Run Vitest and build compilation checks:
+    ```powershell
+    npm run test
+    npm run build
+    ```
+
+### Manual Verification
+1.  **Hardware Decoders Validation:** Launch a 9-camera grid on a low-spec client machine and monitor system RAM/CPU profiles.
+2.  **Keychain Failover Check:** Temporarily disable the keychain process on a test machine to verify that Argon2id PIN key derivation operates without system keychain access.
+3.  **Process Kill Verification:** Validate that exiting the Tauri window terminates all subprocesses, ensuring no orphaned MediaMTX binaries remain running under crash conditions.
