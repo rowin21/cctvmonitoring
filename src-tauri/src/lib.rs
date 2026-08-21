@@ -1,6 +1,7 @@
 mod mediamtx;
 mod db;
 mod discovery;
+mod stream_map;
 
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -10,6 +11,11 @@ use tauri::{State, Manager};
 #[tauri::command]
 async fn discover_cameras() -> Result<Vec<discovery::DiscoveredDevice>, String> {
     discovery::discover_local_cameras().await
+}
+
+#[tauri::command]
+async fn map_camera_stream(stream_id: String, rtsp_url: String) -> Result<String, String> {
+    stream_map::map_stream(&stream_id, &rtsp_url).await
 }
 
 #[tauri::command]
@@ -62,7 +68,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![discover_cameras, add_branch, get_branches])
+        .invoke_handler(tauri::generate_handler![discover_cameras, map_camera_stream, add_branch, get_branches])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -33,7 +33,11 @@ webrtcAddress: 127.0.0.1:8889
 rtsp: yes
 rtspAddress: 127.0.0.1:8554
 
+api: yes
+apiAddress: 127.0.0.1:9997
+
 record: no
+
 ";
 
     let mut file = File::create(&config_path)?;
