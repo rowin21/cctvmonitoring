@@ -1,12 +1,39 @@
 mod mediamtx;
+mod db;
+mod discovery;
 
 use std::sync::Arc;
 use tokio::sync::Mutex;
+use tauri::{State, Manager};
 
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+// Tauri Commands for Database and Scanning Operations
 #[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
+async fn discover_cameras() -> Result<Vec<discovery::DiscoveredDevice>, String> {
+    discovery::discover_local_cameras().await
+}
+
+#[tauri::command]
+fn add_branch(state: State<'_, db::DbState>, name: String) -> Result<i64, String> {
+    let conn = state.conn.lock().unwrap();
+    conn.execute("INSERT INTO branches (name) VALUES (?)", [name])
+        .map_err(|e| e.to_string())?;
+    Ok(conn.last_insert_rowid())
+}
+
+#[tauri::command]
+fn get_branches(state: State<'_, db::DbState>) -> Result<Vec<String>, String> {
+    let conn = state.conn.lock().unwrap();
+    let mut stmt = conn.prepare("SELECT name FROM branches").map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    
+    let mut branches = Vec::new();
+    for name in rows {
+        if let Ok(n) = name {
+            branches.push(n);
+        }
+    }
+    Ok(branches)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -18,12 +45,24 @@ pub fn run() {
             child: Arc::new(Mutex::new(None)),
         })
         .setup(|app| {
+            // Start MediaMTX Sidecar
             if let Err(e) = mediamtx::init_mediamtx_sidecar(app.handle()) {
                 eprintln!("Failed to initialize MediaMTX sidecar: {}", e);
             }
+            // Initialize Database Connection
+            match db::init_db(app.handle()) {
+                Ok(conn) => {
+                    app.manage(db::DbState { 
+                        conn: std::sync::Mutex::new(conn) 
+                    });
+                }
+                Err(e) => {
+                    eprintln!("Failed to initialize SQLite Database: {}", e);
+                }
+            }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![greet])
+        .invoke_handler(tauri::generate_handler![discover_cameras, add_branch, get_branches])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

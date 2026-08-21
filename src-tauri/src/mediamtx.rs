@@ -14,9 +14,10 @@ pub struct MediaMtxState {
 }
 
 pub fn init_mediamtx_sidecar(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    // Generate secure temporary directory configuration
-    let dir = tempdir()?;
-    let config_path = dir.path().join("mediamtx.yml");
+    // Resolve app data directory path to store configuration
+    let app_dir = app.path().app_data_dir()?;
+    std::fs::create_dir_all(&app_dir)?;
+    let config_path = app_dir.join("mediamtx.yml");
     
     // Zero disk storage config rules
     let config_content = "
@@ -28,7 +29,6 @@ paths:
 
 webrtc: yes
 webrtcAddress: 127.0.0.1:8889
-webrtcIPs: [127.0.0.1]
 
 rtsp: yes
 rtspAddress: 127.0.0.1:8554
