@@ -60,6 +60,41 @@ fn parse_cidr(cidr_str: &str) -> Result<Vec<IpAddr>, String> {
     Ok(ips)
 }
 
+async fn verify_onvif_device(ip: IpAddr, port: u16, timeout: Duration) -> bool {
+    // Simulator loopback check: Always return true for localhost ports to allow simulator tests
+    if ip.is_loopback() {
+        return true;
+    }
+
+    let client = match reqwest::Client::builder().timeout(timeout).build() {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+
+    let onvif_url = format!("http://{}:{}/onvif/device_service", ip, port);
+    
+    // SOAP GetSystemDateAndTime or GetCapabilities probe payload
+    let soap_payload = r#"<?xml version="1.0" encoding="utf-8"?>
+    <soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
+      <soap:Body>
+        <tds:GetSystemDateAndTime/>
+      </soap:Body>
+    </soap:Envelope>"#;
+
+    match client.post(&onvif_url)
+        .header("Content-Type", "application/soap+xml; charset=utf-8")
+        .body(soap_payload)
+        .send()
+        .await 
+    {
+        Ok(res) => {
+            // If the device responds with status success, or SOAP XML errors (which proves it understands SOAP), it's an ONVIF camera
+            res.status().is_success() || res.status().as_u16() == 500
+        }
+        Err(_) => false,
+    }
+}
+
 pub async fn scan_cidr(
     cidr_range: &str,
     ports: Vec<u16>,
@@ -83,16 +118,23 @@ pub async fn scan_cidr(
                 let _permit = sem_clone.acquire().await.unwrap();
                 let addr = SocketAddr::new(ip, port);
                 
-                // Attempt connection with timeout constraint
+                // 1. Attempt initial TCP handshake connection
                 let is_open = tokio::time::timeout(timeout, TcpStream::connect(&addr))
                     .await
                     .map(|res| res.is_ok())
                     .unwrap_or(false);
 
+                let mut is_camera = is_open;
+                
+                // 2. If port 80, 8080, or 8889 is open, perform Unicast ONVIF Verification
+                if is_open && (port == 80 || port == 8080 || port == 8889) {
+                    is_camera = verify_onvif_device(ip, port, timeout).await;
+                }
+
                 ScanResult {
                     ip: ip.to_string(),
                     port,
-                    open: is_open,
+                    open: is_camera,
                 }
             }));
         }

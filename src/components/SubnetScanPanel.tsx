@@ -22,12 +22,14 @@ export const SubnetScanPanel: React.FC<SubnetScanPanelProps> = ({ onClose, onImp
   const [status, setStatus] = useState<"idle" | "scanning" | "done" | "error">("idle");
   const [errorMsg, setErrorMsg] = useState("");
   const [foundHosts, setFoundHosts] = useState<ScanResult[]>([]);
+  const [selectedHosts, setSelectedHosts] = useState<Record<string, boolean>>({});
 
   const handleStartScan = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatus("scanning");
     setErrorMsg("");
     setFoundHosts([]);
+    setSelectedHosts({});
 
     try {
       const parsedPorts = portList
@@ -44,6 +46,14 @@ export const SubnetScanPanel: React.FC<SubnetScanPanelProps> = ({ onClose, onImp
       });
 
       setFoundHosts(results);
+      
+      // Auto-select all found hosts initially
+      const initialSelection: Record<string, boolean> = {};
+      results.forEach((h) => {
+        initialSelection[`${h.ip}_${h.port}`] = true;
+      });
+      setSelectedHosts(initialSelection);
+      
       setStatus("done");
     } catch (e: any) {
       setStatus("error");
@@ -51,11 +61,20 @@ export const SubnetScanPanel: React.FC<SubnetScanPanelProps> = ({ onClose, onImp
     }
   };
 
-  const handleImport = () => {
-    const formatted = foundHosts.map((h) => ({
-      name: `Discovered (${h.ip}:${h.port})`,
-      url: `rtsp://${h.ip}:${h.port}/stream1`,
+  const toggleSelectHost = (key: string) => {
+    setSelectedHosts((prev) => ({
+      ...prev,
+      [key]: !prev[key],
     }));
+  };
+
+  const handleImport = () => {
+    const formatted = foundHosts
+      .filter((h) => selectedHosts[`${h.ip}_${h.port}`])
+      .map((h) => ({
+        name: `Discovered (${h.ip}:${h.port})`,
+        url: `rtsp://${h.ip}:${h.port}/stream1`,
+      }));
     onImportCameras(formatted);
     onClose();
   };
@@ -148,12 +167,24 @@ export const SubnetScanPanel: React.FC<SubnetScanPanelProps> = ({ onClose, onImp
               </div>
               
               <div className="max-h-40 overflow-y-auto flex flex-col gap-1 border border-[#2b2e36] rounded p-1">
-                {foundHosts.map((host, idx) => (
-                  <div key={idx} className="flex justify-between items-center bg-[#121317] px-2.5 py-1.5 rounded text-[11px]">
-                    <span className="font-medium truncate">{host.ip}</span>
-                    <span className="text-[9px] bg-[#1b2436] text-[#5b87f5] px-1.5 py-0.5 rounded font-mono">Port {host.port}</span>
-                  </div>
-                ))}
+                {foundHosts.map((host) => {
+                  const key = `${host.ip}_${host.port}`;
+                  const isChecked = !!selectedHosts[key];
+                  return (
+                    <label key={key} className="flex items-center justify-between bg-[#121317] px-2.5 py-1.5 rounded text-[11px] cursor-pointer hover:bg-[#1a1c21]/40">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleSelectHost(key)}
+                          className="w-3.5 h-3.5 rounded border-[#2b2e36] text-[#5b87f5] focus:ring-0 focus:ring-offset-0 bg-[#121317]"
+                        />
+                        <span className="font-medium truncate">{host.ip}</span>
+                      </div>
+                      <span className="text-[9px] bg-[#1b2436] text-[#5b87f5] px-1.5 py-0.5 rounded font-mono">Port {host.port}</span>
+                    </label>
+                  );
+                })}
               </div>
 
               {foundHosts.length > 0 && (
